@@ -1,10 +1,4 @@
-"""Check real role-specific pages and a cross-region browser workflow.
-
-Run after ``python scripts/local.py start``. Credentials are read from the
-generated local seed file and are never logged. The default run is headless.
-The workflow creates an identifiable project, invitation and review; it does
-not delete or reset existing data. Use ``--read-only`` to skip those writes.
-"""
+"""Check real role-specific pages and a cross-region browser workflow."""
 from __future__ import annotations
 
 import argparse
@@ -164,7 +158,7 @@ def workflow_check(browser, accounts: list[dict], report: dict):
     visit(manager, manager_base, '/projects')
     manager.locator('[data-action="project.create"]').first.click()
     manager.locator('#field-name').fill(project_name)
-    manager.locator('#field-description').fill('Воспроизводимая браузерная проверка полного межрегионального цикла.')
+    manager.locator('#field-description').fill('Проверка приглашения сотрудника из другого региона.')
     manager.locator('#field-date_from').fill('2027-04-05')
     manager.locator('#field-date_to').fill('2027-04-09')
     submit_dialog(manager)
@@ -220,7 +214,7 @@ def workflow_check(browser, accounts: list[dict], report: dict):
     row = manager.locator('.data-table tbody tr').filter(has_text=project_name)
     row.get_by_role('button', name='Оставить отзыв', exact=True).click()
     manager.locator('#field-rating').select_option('5')
-    manager.locator('#field-comment').fill('Отличная совместная работа: задача завершена, договорённости соблюдены. Проверено полным браузерным сценарием.')
+    manager.locator('#field-comment').fill('Сотрудник выполнил задачу в срок.')
     submit_dialog(manager)
     detail = manager.request.get(project_api).json()
     assert any(r['assignment_id'] == invitation['assignment_id'] for r in detail['reviews']) if invitation.get('assignment_id') else bool(detail['reviews'])

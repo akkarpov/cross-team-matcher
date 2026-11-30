@@ -90,7 +90,7 @@ def seed(config: dict) -> None:
                     project = identity(f"project:{region}:{index}")
                     conn.execute(sql.SQL("INSERT INTO {}.projects(owner_region,project_id,manager_id,name,description,date_from,date_to) VALUES (%s,%s,%s,%s,%s,'2026-11-02','2027-02-26') ON CONFLICT DO NOTHING").format(schema),
                                  (region, project, identity(f"account:manager.r{region}"), name,
-                                  "Демонстрационный проект: команда из специалистов разных регионов, прозрачные условия участия и подтверждение сотрудником."))
+                                  "Учебный проект для подбора сотрудников из двух регионов."))
                     for position_index, title in enumerate(("Backend Engineer", "Product Designer", "Data Analyst")):
                         position = identity(f"position:{region}:{index}:{position_index}")
                         conn.execute(sql.SQL("INSERT INTO {}.project_positions(owner_region,position_id,project_id,title,min_experience,hours_per_week,search_mode) VALUES (%s,%s,%s,%s,12,%s,'OWN_FIRST') ON CONFLICT DO NOTHING").format(schema),

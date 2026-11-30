@@ -1,8 +1,4 @@
-"""Build the public project report and Sphinx docs without a running database.
-
-Only explicitly selected report assets are published. The real Git log is
-read at build time; responsibility in the original plan is not Git authorship.
-"""
+"""Build the public project report and Sphinx docs without a running database."""
 from __future__ import annotations
 
 import argparse

@@ -1,9 +1,4 @@
-"""Live SQL-contract acceptance tests against the isolated three-node stand.
-
-Run: ``MATCHER_SQL_TESTS=1 python -m pytest tests/sql -q`` after local setup.
-Only test-prefixed accounts and fresh UUID business objects are created. The
-suite does not delete business history or alter existing demo assignments.
-"""
+"""Live SQL-contract acceptance tests against the isolated three-node stand."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -45,8 +40,6 @@ class Stand:
                 self.actors[region, role] = actor
 
     def connect(self, region, role="matcher_app"):
-        # This suite validates business invariants while other laboratory tools
-        # may be restoring databases. Connection SLA is measured by tests/stand.
         return psycopg.connect(dsn(self.config, region, role), connect_timeout=15)
 
     def mutate(self, region, actor, action, payload, isolation=None):
@@ -72,8 +65,7 @@ class Stand:
                 with self.connect(region, "matcher_worker") as conn:
                     messages = conn.execute("SELECT message_id,target_region,command_id,kind,payload,actor_id FROM private.outbox WHERE state='PENDING' ORDER BY created_at LIMIT 20").fetchall()
                 for message_id, target, command, kind, payload, actor in messages:
-                    # A duplicate is resolved by a new transaction reading the
-                    # owner's permanent receipt, including payload verification.
+                    # Read the committed receipt in a fresh transaction after a duplicate.
                     try:
                         with self.connect(region, "matcher_worker") as conn:
                             destination = "global.processed_commands" if target == region else "global.command_ingress"
@@ -248,8 +240,7 @@ def test_cancel_before_offer_is_terminal(stand):
     employee, actor = stand.employee()
     _, _, invitation = stand.offer(employee)
     stand.mutate(1, stand.actors[1, "MANAGER"], "invitation.cancel", {"invitation_id": invitation})
-    # Reorder only this test's own transport messages; terminal tombstone must
-    # prevent the subsequently delivered original offer from becoming active.
+    # Deliver cancellation first to check that a late offer stays cancelled.
     with stand.connect(1, "postgres") as conn:
         conn.execute("UPDATE private.outbox SET created_at=created_at-interval '1 hour' WHERE payload->>'invitation_id'=%s AND kind='CANCEL'", (invitation,))
     stand.deliver()

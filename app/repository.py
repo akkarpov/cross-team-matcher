@@ -1,8 +1,4 @@
-"""Role-scoped reads of logical, search and analytics relations.
-
-Authoritative cards read owner-qualified ``global`` rows; discovery reads
-the owner partitions via PostgreSQL FDW. Both use the same local connection factory.
-"""
+"""Role-scoped reads of logical, search and analytics relations."""
 
 from datetime import date, datetime, timezone
 from uuid import UUID
@@ -18,11 +14,7 @@ def require_role(user: dict, *roles: str) -> None:
 
 
 def classify_freshness(info: dict) -> dict:
-    """Flag unconfirmed freshness using the receiver clock and message time.
-
-    Sixty seconds without a message is an observation threshold, not measured
-    transaction lag. A ready initial copy does not prove receiver connectivity.
-    """
+    """Flag unconfirmed freshness using the receiver clock and message time."""
     now = datetime.fromisoformat(info["checked_at"]) if info.get("checked_at") else datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -45,12 +37,7 @@ def classify_freshness(info: dict) -> dict:
 
 
 class Repository:
-    """Read adapter bound to a signed-in account and its instance region.
-
-    :param db: Database with transaction-local actor identity.
-    :param user: Active local account and role codes.
-    :param region: Logical owner of this application instance.
-    """
+    """Read adapter bound to a signed-in account and its instance region."""
 
     def __init__(self, db: ActorDatabase, user: dict, region: int):
         self.db, self.user, self.region = db, user, region

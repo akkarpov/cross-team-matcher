@@ -29,11 +29,7 @@ LOG = logging.getLogger("matcher")
 
 
 def create_app(settings: Settings) -> FastAPI:
-    """Build one independently authenticated regional application.
-
-    :param settings: Validated configuration with a single local DSN.
-    :return: ASGI application suitable for Uvicorn or integration tests.
-    """
+    """Build one independently authenticated regional application."""
     app = FastAPI(title="Cross-Team Matcher", version="4.1.0", docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.database = Database(settings.database_url)

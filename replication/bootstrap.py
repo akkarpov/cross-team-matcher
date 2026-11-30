@@ -1,8 +1,4 @@
-"""Install versioned SQL and the FDW/logical-replication topology.
-
-The application knows only one local DSN. This deployment module is the only
-place where addresses of the other PostgreSQL instances are assembled.
-"""
+"""Install versioned SQL and the FDW/logical-replication topology."""
 from __future__ import annotations
 
 import hashlib
@@ -142,11 +138,7 @@ def wait_ready(config: dict, timeout: float = 90) -> None:
 
 
 def retire_working_subscriptions(config: dict) -> None:
-    """Stop the old full-copy streams before replacing subscriber tables.
-
-    Keep both catalog subscriptions and owner data. Each old subscription
-    owns its publisher slot, which PostgreSQL removes with the subscription.
-    """
+    """Stop the old full-copy streams before replacing subscriber tables."""
     for target in range(3):
         with psycopg.connect(dsn(config, target), autocommit=True) as conn:
             old = conn.execute("""

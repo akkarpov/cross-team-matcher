@@ -1,8 +1,4 @@
-"""Isolated three-node PostgreSQL laboratory lifecycle.
-
-Runtime secrets, logs, process IDs and data stay in .local. This tool never uses
-the system PostgreSQL service and never removes an existing data directory.
-"""
+"""Isolated three-node PostgreSQL laboratory lifecycle."""
 from __future__ import annotations
 
 import argparse

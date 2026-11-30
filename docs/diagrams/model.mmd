@@ -9,6 +9,7 @@ erDiagram
     employees ||--o{ accounts : authenticates
     accounts ||--o{ account_roles : grants
     accounts ||--o{ projects : manages
+    projects ||--|| project_reports : summary
     projects ||--|{ project_positions : requires
     project_positions ||--o{ position_competencies : requires_all
     competencies ||--o{ position_competencies : identifies

@@ -6,13 +6,7 @@ import os
 
 @dataclass(frozen=True)
 class Settings:
-    """Environment settings that never contain a list of regional hosts.
-
-    :param database_url: The only database connection string of this instance.
-    :param node_region: Logical owner: 0 for the centre, 1 or 2 for a region.
-    :param session_secret: Random signing key, unique to the instance.
-    :param secure_cookies: Enable Secure cookies behind HTTPS.
-    """
+    """Environment settings that never contain a list of regional hosts."""
 
     database_url: str
     node_region: int

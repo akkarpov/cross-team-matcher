@@ -1,9 +1,4 @@
-"""Durable outbox delivery via logical PostgreSQL foreign partitions.
-
-Every iteration uses three separate transactions: lease a local message,
-deliver it to its owner, then acknowledge locally. No transaction combines
-a remote business write and a local outbox acknowledgement.
-"""
+"""Durable outbox delivery via logical PostgreSQL foreign partitions."""
 
 import logging
 import os
@@ -15,11 +10,7 @@ LOG = logging.getLogger("matcher.worker")
 
 
 class OutboxWorker:
-    """At-least-once delivery with atomic owner receipts and bounded retries.
-
-    :param database: Factory bound to the worker's one local DSN.
-    :param region: This process's logical source region.
-    """
+    """At-least-once delivery with atomic owner receipts and bounded retries."""
 
     def __init__(self, database: Database, region: int):
         self.database, self.region = database, region
@@ -35,12 +26,7 @@ class OutboxWorker:
             return row
 
     def deliver(self, row: dict) -> dict:
-        """Deliver or read an existing identical receipt after a lost response.
-
-        :param row: A leased outbox message, including canonical payload hash.
-        :return: The owner's committed business result.
-        :raises psycopg.IntegrityError: A reused command ID with different contents.
-        """
+        """Deliver or read an existing identical receipt after a lost response."""
         with self.database.connect() as conn:
             return conn.execute("SELECT private.f_deliver_command(%s) AS result", (row["message_id"],)).fetchone()["result"]
 

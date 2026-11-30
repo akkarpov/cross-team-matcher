@@ -1,8 +1,4 @@
-"""Coordinated local backups and non-destructive restore drills.
-
-A restore drill creates new databases. It never overwrites a running owner or
-promotes an asynchronous replica. Runtime archives contain private information.
-"""
+"""Coordinated local backups and non-destructive restore drills."""
 from __future__ import annotations
 
 import datetime as dt

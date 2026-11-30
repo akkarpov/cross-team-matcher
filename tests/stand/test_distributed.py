@@ -1,9 +1,4 @@
-"""T09–T16: real PostgreSQL tests; explicitly opt in to local outage drills.
-
-Run after setup/seed with applications stopped:
-  MATCHER_STAND_TESTS=1 python -m pytest tests/stand -v
-No mocks, fabricated timings or automatically promoted replicas are used.
-"""
+"""T09–T16: real PostgreSQL tests; explicitly opt in to local outage drills."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -34,8 +29,6 @@ class Stand:
                       "network": "localhost loopback; no injected delay", "tests": {}}
 
     def connection(self, region, role="postgres"):
-        # Fixture orchestration opens many short-lived Windows server processes.
-        # The latency measurement below still includes this connection time.
         return psycopg.connect(dsn(self.config, region, role), connect_timeout=15)
 
     def scalar(self, region, query, parameters=(), role="postgres"):
@@ -66,8 +59,7 @@ class Stand:
                 try:
                     progress = worker.run_once() or progress
                 except psycopg.OperationalError:
-                    # Match app.worker.main(): failed local connection is
-                    # retried, while a committed remote receipt remains safe.
+                    # Retry the local connection after a node restart.
                     time.sleep(0.2)
             pending = sum(self.scalar(region, "SELECT count(*) FROM private.outbox WHERE state='PENDING'") for region in (1, 2))
             if not pending:

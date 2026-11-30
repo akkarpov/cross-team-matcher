@@ -9,12 +9,7 @@ ITERATIONS = 600_000
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
-    """Return a salted PBKDF2 hash compatible with the synthetic seed.
-
-    :param password: Plain text supplied only to the local authenticator.
-    :param salt: Optional salt for deterministic tests; normally random.
-    :return: Algorithm, iteration count, salt and digest; never plain text.
-    """
+    """Return a salted PBKDF2 hash compatible with the synthetic seed."""
     salt = salt or secrets.token_bytes(18)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, ITERATIONS)
     return "$".join(("pbkdf2_sha256", str(ITERATIONS), base64.b64encode(salt).decode(), base64.b64encode(digest).decode()))

@@ -1,8 +1,4 @@
-"""Single-DSN database access with isolated transactions and actor context.
-
-Physical placement belongs to PostgreSQL metadata. This module deliberately
-knows only logical relations, not regional hosts or physical table schemas.
-"""
+"""Single-DSN database access with isolated transactions and actor context."""
 
 from contextlib import contextmanager
 from typing import Iterator
@@ -28,36 +24,21 @@ PROCEDURES = {
 
 
 class Database:
-    """Connection factory bound to exactly one PostgreSQL node.
-
-    :param dsn: Local connection string.
-    :ivar dsn: Immutable-by-convention connection configuration.
-    """
+    """Connection factory bound to exactly one PostgreSQL node."""
 
     def __init__(self, dsn: str):
         self.dsn = dsn
 
     @contextmanager
     def connect(self) -> Iterator[psycopg.Connection]:
-        """Open one transaction; commit on success, roll back on any exception.
-
-        :yield: A dictionary-row PostgreSQL connection with an eight-second
-            statement timeout and a three-second connection timeout.
-        """
+        """Open one transaction; commit on success, roll back on any exception."""
         with psycopg.connect(self.dsn, row_factory=dict_row, connect_timeout=3,
                              options="-c statement_timeout=8000 -c lock_timeout=5000") as connection:
             yield connection
 
 
 class ActorDatabase(Database):
-    """A Database whose transactions carry a server-authenticated identity.
-
-    The caller obtains ``actor_id`` from a signed local session, never from
-    browser-supplied JSON. SQL independently enforces the account's roles.
-
-    :param dsn: The instance's single connection string.
-    :param actor_id: UUID of an active local account.
-    """
+    """A Database whose transactions carry a server-authenticated identity."""
 
     def __init__(self, dsn: str, actor_id: str):
         super().__init__(dsn)
@@ -71,13 +52,7 @@ class ActorDatabase(Database):
             yield connection
 
     def mutate(self, action: str, payload: dict) -> dict:
-        """Run a local business operation through the stable SQL contract.
-
-        :param action: Documented operation, e.g. ``invitation.respond``.
-        :param payload: Validated form values, without identity overrides.
-        :return: Committed JSON result from the business operation.
-        :raises DomainError: A rejected business rule or unavailable owner.
-        """
+        """Run a local business operation through the stable SQL contract."""
         for attempt in range(3):
             try:
                 with self.connect() as connection:
@@ -86,8 +61,7 @@ class ActorDatabase(Database):
                         raise DomainError("payload_invalid", 422)
                     call = sql.SQL("CALL global.{}(%s, %s, NULL)").format(sql.Identifier(procedure))
                     result = connection.execute(call, (action, Jsonb(payload))).fetchone()["result"]
-                # A recorded refusal is a committed workflow result, not a
-                # reason to roll back its receipt or historical event.
+                # Commit the refusal receipt before raising the API error.
                 if isinstance(result, dict) and result.get("error"):
                     code = result["error"] if isinstance(result["error"], str) else result["error"].get("code")
                     raise DomainError(code if code in MESSAGES else "payload_invalid", 409)
