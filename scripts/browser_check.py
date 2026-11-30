@@ -31,6 +31,12 @@ def login_context(browser, accounts: list[dict], login: str, report: dict):
     base = account['url'].rstrip('/')
     context = browser.new_context(viewport={'width': 1440, 'height': 1040}, device_scale_factor=1, locale='ru-RU')
     page = context.new_page()
+    def record_write(response):
+        if response.request.method == 'POST' and response.url.startswith(base + '/api/actions/'):
+            report.setdefault('browser_writes', []).append({
+                'login': login, 'action': response.url.rsplit('/', 1)[1], 'status': response.status,
+            })
+    page.on('response', record_write)
     page.on('pageerror', lambda error: report['page_errors'].append(str(error)))
     page.on('console', lambda message: report['console_errors'].append(message.text) if message.type == 'error' else None)
     page.goto(base + '/login', wait_until='networkidle')

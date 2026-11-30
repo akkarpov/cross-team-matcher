@@ -135,6 +135,99 @@ def catalog(stack, page, base):
         until(f"catalog version 2 on {node}", lambda: stack.sql(node, query, name=name) == "t")
 
 
+def editor_search(stack, editor, manager, r1):
+    nickname = "E2E-" + uuid4().hex[:12]
+    editor.locator('nav a[href="/employees"]').click()
+    editor.locator('[data-action="employee.create"]').first.click()
+    editor.locator("#field-nickname").fill(nickname)
+    ui.submit_dialog(editor)
+    editor.locator("#list-filter").fill(nickname)
+    editor.get_by_role("link", name=nickname, exact=True).click()
+    editor.locator('[data-action="employee.update"]').click()
+    editor.locator("#field-experience_months").fill("36")
+    ui.submit_dialog(editor)
+    employee_id = editor.url.rstrip("/").rsplit("/", 1)[1]
+    editor.locator('[data-action="employee.skills"]').click()
+    editor.get_by_label("JavaScript", exact=True).check()
+    ui.submit_dialog(editor)
+    editor.locator('[data-action="calendar.capacity"]').click()
+    editor.locator("#field-date_from").fill("2027-03-08")
+    editor.locator("#field-date_to").fill("2027-03-12")
+    editor.locator("#field-hours_per_week").fill("10")
+    ui.submit_dialog(editor)
+    owner = stack.sql("region2", """
+        SELECT experience_months FROM r2_data.employees e
+        JOIN r2_data.employee_competencies s USING (owner_region,employee_id)
+        JOIN r2_data.capacity_periods c USING (owner_region,employee_id)
+        WHERE e.employee_id=:'id' AND s.competency_id=:'skill' AND c.hours_per_week=10
+    """, id=employee_id, skill=identity("competency:1"))
+    assert owner == "36", owner
+    ui.visit(manager, r1, "/search")
+    manager.locator("#search-query").fill(nickname)
+    manager.locator("#search-from").fill("2027-03-08")
+    manager.locator("#search-to").fill("2027-03-12")
+    manager.locator("#search-hours").fill("8")
+
+    def search(mode, expected):
+        manager.locator(f'[data-mode="{mode}"]').click()
+        with manager.expect_response(lambda r: "/api/search?" in r.url) as reply:
+            manager.locator('#search-form button[type=submit]').click()
+        assert reply.value.ok
+        manager.locator("#search-results .count-pill").wait_for()
+        assert manager.locator("#search-results .count-pill").inner_text() == str(expected)
+        assert manager.locator("#search-results").get_by_role("link", name=nickname, exact=True).count() == expected
+        return expected
+
+    local = search("LOCAL", 0)
+    available = search("ALL", 1)
+    editor.locator('[data-action="calendar.unavailability"]').click()
+    editor.locator("#field-date_from").fill("2027-03-10")
+    editor.locator("#field-date_to").fill("2027-03-10")
+    ui.submit_dialog(editor)
+    absence = search("ALL", 0)
+    editor.locator(".calendar-row").filter(has_text="Недоступен для новых назначений").locator('[data-action="calendar.remove"]').click()
+    ui.submit_dialog(editor)
+    restored = search("ALL", 1)
+    ui.screenshot(manager, "manager-r1-finds-r2-profile.png")
+    assert stack.sql("region1", "SELECT nickname FROM global.employees WHERE owner_region=2 AND employee_id=:'id'", id=employee_id) == nickname
+    until("employee projection on C", lambda: stack.sql("central", "SELECT nickname FROM r2_data.employees WHERE employee_id=:'id'", id=employee_id) == nickname)
+    editor.locator('[data-action="employee.update"]').click()
+    editor.locator("#field-active").uncheck()
+    ui.submit_dialog(editor)
+    inactive = search("ALL", 0)
+    return {"employee_id": employee_id, "local": local, "all": available, "during_absence": absence,
+            "after_removal": restored, "after_deactivation": inactive}
+
+
+def verify_links(stack, invitation):
+    topology = {}
+    for region, node in enumerate(DATABASES):
+        subscriptions = stack.sql(node, "SELECT unnest(subpublications) FROM pg_subscription ORDER BY 1").splitlines()
+        assert subscriptions == (["r1_analytics", "r2_analytics"] if region == 0 else ["cat_catalog"]), subscriptions
+        topology[node] = {"subscriptions": subscriptions}
+        if region:
+            peer = 3 - region
+            plan = stack.sql(node, "EXPLAIN (VERBOSE,COSTS OFF) SELECT nickname FROM global.employees WHERE owner_region=:'peer'", peer=peer)
+            assert "Foreign Scan" in plan and "Remote SQL" in plan, plan
+            topology[node]["peer_profile_read"] = "Foreign Scan"
+            columns = stack.sql(node, "SELECT tablename,cardinality(attnames) FROM pg_publication_tables ORDER BY tablename").splitlines()
+            assert columns == ["assignments|11", "employees|3", "project_reports|13"], columns
+            topology[node]["publication_columns"] = columns
+    deliveries = {}
+    for region in (1, 2):
+        peer = 3 - region
+        where = "payload->>'invitation_id'=:'id'"
+        def delivered():
+            sent = stack.sql(DATABASES[region], f"SELECT kind,command_id,payload_hash FROM private.outbox WHERE target_region=:'peer' AND {where} AND state='DELIVERED' ORDER BY command_id", peer=peer, id=invitation)
+            received = stack.sql(DATABASES[peer], f"SELECT kind,command_id,payload_hash FROM r{peer}_data.processed_commands WHERE source_region=:'region' AND {where} AND result IS NOT NULL ORDER BY command_id", region=region, id=invitation)
+            rows = sent.splitlines()
+            kinds = [row.split("|")[0] for row in rows]
+            expected = {"OFFER", "COMPLETE"} if region == 1 else {"RESULT"}
+            return kinds if sent == received and set(kinds) == expected else None
+        deliveries[f"R{region} to R{peer}"] = until("matching source commands and receiver receipts", delivered)
+    return {"topology": topology, "matched_receipts": deliveries}
+
+
 def recovery(stack, manager, r1, analyst, center, workflow):
     project_name = stack.sql("region1", "SELECT name FROM r1_data.projects WHERE project_id=:'id'", id=workflow["project_id"])
     project = action(manager, r1, "project.create", {"name": "Recovery " + uuid4().hex[:8],
@@ -207,6 +300,8 @@ def main():
             _, analyst, center = ui.login_context(browser, accounts, "analyst.c", report)
             _, admin, _ = ui.login_context(browser, accounts, "admin.c", report)
             _, manager, r1 = ui.login_context(browser, accounts, "manager.r1", report)
+            _, editor, _ = ui.login_context(browser, accounts, "editor.r2", report)
+            report["editor_ui_search"] = editor_search(stack, editor, manager, r1)
             for region, url in enumerate(urls):
                 assert manager.request.get(url + "/health").json()["region"] == region
                 assert manager.request.get(url + "/api/docs").ok
@@ -224,6 +319,12 @@ def main():
             card = stack.sql("central", query, id=project).split("|")
             assert float(card[0]) == 0.5 and card[1:] == ["1", "1"], card
             report["central_card"] = {"planned_hours": float(card[0]), "participants": 1, "completed": 1}
+            report["node_links"] = verify_links(stack, invitation)
+            analyst.locator('nav a[href="/analytics"]').click()
+            analyst.locator('[data-action="reload"]').click()
+            name = stack.sql("region1", "SELECT name FROM r1_data.projects WHERE project_id=:'id'", id=project)
+            analyst.get_by_role("row").filter(has_text=name).nth(1).wait_for()
+            assert all(row["status"] == 200 for row in report["browser_writes"]), report["browser_writes"]
             report["recovery"] = recovery(stack, manager, r1, analyst, center, report["workflow"])
             assert not report["page_errors"] and not report["console_errors"], report["console_errors"]
             browser.close()
