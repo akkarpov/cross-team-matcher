@@ -268,6 +268,65 @@ def exercise_delivery(stack, manager, r1, analyst, center, project_name, invitat
             "offer_receipts": 1, "assignments_before_consent": 0, "analytics_rows_during_outage": 2}
 
 
+def employee_activity(stack, browser, accounts, report):
+    _, manager, r2 = ui.login_context(browser, accounts, "manager.r2", report)
+    _, employee, r1 = ui.login_context(browser, accounts, "employee.r1", report)
+    _, editor, _ = ui.login_context(browser, accounts, "editor.r1", report)
+    person = employee.request.get(r1 + "/api/me").json()["user"]["employee_id"]
+    profile = {"employee_id": person}
+    active = "SELECT active FROM r1_data.employees WHERE employee_id=:'id'"
+    assert stack.sql("region1", active, id=person) == "t"
+
+    project = action(manager, r2, "project.create", {"name": "Activity " + uuid4().hex[:8],
+                     "date_from": "2027-06-07", "date_to": "2027-06-11"})["project_id"]
+    route = "/projects/2/" + project
+    try:
+        position = action(manager, r2, "position.create", {"project_id": project, "title": "Engineer",
+                          "hours_per_week": 1, "competency_ids": [str(identity("competency:1"))]})["position_id"]
+        invitation = action(manager, r2, "invitation.create", {"position_id": position,
+                            "employee_region": 1, **profile})["invitation_id"]
+        terms = until("R1 receives offer", lambda: stack.sql("region1",
+            "SELECT terms_version,terms_hash FROM r1_data.invitation_responses WHERE project_region=2 AND invitation_id=:'id'",
+            id=invitation))
+        version, digest = terms.split("|")
+        action(employee, r1, "invitation.respond", {"project_region": 2, "invitation_id": invitation,
+               "terms_version": int(version), "terms_hash": digest, "decision": "ACCEPTED"})
+        marker = "SELECT assignment_status,employee_active FROM r2_data.invitations WHERE invitation_id=:'id'"
+        def snapshot():
+            return stack.sql("region2", marker, id=invitation)
+        until("R2 receives consent", lambda: snapshot() == "ACTIVE|")
+        with stack.stopped("region2"):
+            action(editor, r1, "employee.update", {**profile, "active": False})
+            assert stack.sql("region1", active, id=person) == "f"
+            message = stack.sql("region1", """SELECT message_id FROM private.outbox WHERE target_region=2
+                AND kind='EMPLOYEE_ACTIVITY' AND payload->'invitations' ? :'id' AND state='PENDING'""", id=invitation)
+            assert len(message.splitlines()) == 1
+        until("R2 database ready", lambda: stack.run("ps", "region2", "--format", "{{.Health}}") == "healthy")
+        until("R2 receives deactivation", lambda: snapshot() == "ACTIVE|f")
+        ui.visit(manager, r2, route)
+        warning = manager.get_by_text("Сотрудник деактивирован. Проверьте назначение.", exact=True)
+        warning.wait_for()
+        assert warning.locator("xpath=ancestor::tr").get_by_role("button", name="Отменить").is_visible()
+        ui.screenshot(manager, "employee-deactivated.png")
+        action(editor, r1, "employee.update", {**profile, "active": True})
+        until("R2 receives reactivation", lambda: snapshot() == "ACTIVE|t")
+        replay = stack.sql("region1", """INSERT INTO private.outbox(target_region,kind,actor_id,payload)
+            SELECT target_region,kind,actor_id,payload FROM private.outbox WHERE message_id=:'id'
+            RETURNING message_id""", id=message)
+        until("late notification delivered", lambda: stack.sql("region1",
+              "SELECT state FROM private.outbox WHERE message_id=:'id'", id=replay) == "DELIVERED")
+        assert snapshot() == "ACTIVE|t"
+        ui.visit(manager, r2, route)
+        manager.locator('[data-action="assignment.cancel"]').wait_for()
+        assert warning.count() == 0
+        return {"queued_while_r2_offline": True, "manager_saw_warning": True, "late_deactivation_ignored": True}
+    finally:
+        if stack.sql("region1", active, id=person) == "f":
+            action(editor, r1, "employee.update", {**profile, "active": True})
+        version = stack.sql("region2", "SELECT version FROM r2_data.projects WHERE project_id=:'id'", id=project)
+        action(manager, r2, "project.transition", {"project_id": project, "version": int(version), "status": "CANCELLED"})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, help="Name of the dedicated test Compose project")
@@ -325,6 +384,7 @@ def main():
             name = stack.sql("region1", "SELECT name FROM r1_data.projects WHERE project_id=:'id'", id=project)
             analyst.get_by_role("row").filter(has_text=name).nth(1).wait_for()
             assert all(row["status"] == 200 for row in report["browser_writes"]), report["browser_writes"]
+            report["employee_activity"] = employee_activity(stack, browser, accounts, report)
             report["recovery"] = recovery(stack, manager, r1, analyst, center, report["workflow"])
             assert not report["page_errors"] and not report["console_errors"], report["console_errors"]
             browser.close()

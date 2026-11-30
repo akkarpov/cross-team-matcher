@@ -132,7 +132,9 @@ class Repository:
             JOIN {source}.project_positions pp ON pp.owner_region=i.owner_region AND pp.position_id=i.position_id
             LEFT JOIN search.employee_profiles e ON e.owner_region=i.employee_region AND e.employee_id=i.employee_id
             WHERE pp.owner_region=%s AND pp.project_id=%s ORDER BY i.created_at DESC""", (owner, identifier))
-        assignments = self.many("SELECT * FROM search.assignments WHERE project_region=%s AND project_id=%s ORDER BY date_from", (owner, identifier))
+        assignments = self.many("""SELECT a.*,i.employee_active FROM search.assignments a
+            JOIN global.invitations i ON i.owner_region=a.project_region AND i.invitation_id=a.invitation_id
+            WHERE a.project_region=%s AND a.project_id=%s ORDER BY a.date_from""", (owner, identifier))
         reviews = self.many(f"SELECT * FROM {source}.reviews WHERE owner_region=%s AND project_id=%s ORDER BY created_at DESC", (owner, identifier))
         return {"project": project, "positions": positions, "invitations": invitations, "assignments": assignments, "reviews": reviews, "freshness": self.freshness()}
 
@@ -155,8 +157,9 @@ class Repository:
                 JOIN global.employees e ON e.owner_region=a.owner_region AND e.employee_id=a.employee_id
                 WHERE a.owner_region=%s AND a.employee_id=%s ORDER BY a.date_from DESC""",
                 (self.region, self.user["employee_id"]))}
-        return {"items": self.many("""SELECT a.*,p.name AS project_name,pp.title AS position_title,e.nickname
-            FROM search.assignments a JOIN search.projects p ON p.owner_region=a.project_region AND p.project_id=a.project_id
+        return {"items": self.many("""SELECT a.*,p.name AS project_name,pp.title AS position_title,e.nickname,i.employee_active
+            FROM search.assignments a JOIN global.invitations i ON i.owner_region=a.project_region AND i.invitation_id=a.invitation_id
+            JOIN search.projects p ON p.owner_region=a.project_region AND p.project_id=a.project_id
             LEFT JOIN search.project_positions pp ON pp.owner_region=a.project_region AND pp.position_id=a.position_id
             LEFT JOIN search.employee_profiles e ON e.owner_region=a.owner_region AND e.employee_id=a.employee_id
             WHERE p.owner_region=%s AND p.manager_id=%s ORDER BY a.date_from DESC""", (self.region, self.user["account_id"]))}
