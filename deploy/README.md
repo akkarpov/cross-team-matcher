@@ -27,10 +27,7 @@ python scripts/local.py stop
 
 ## Docker Compose
 
-Контейнерный вариант не требует локального PostgreSQL. Образы:
-`postgres:17.4-bookworm`, `python:3.11.11-slim-bookworm`. Эти версии намеренно
-зафиксированы для учебной воспроизводимости. Digest образов надо записывать
-при фактическом скачивании; в поставке он не выдуман.
+Стенд использует PostgreSQL 17.4 и Python 3.11.11. Образы собираются для архитектуры Docker Engine. Компилятор для сборки зависимостей и Sphinx используются на отдельных этапах сборки.
 
 ```powershell
 python scripts/local.py compose-env
@@ -41,8 +38,24 @@ docker compose --env-file .local/compose.env -f deploy/compose.yaml up --build -
 Bootstrap создаёт роли, БД, схему, FDW, 4 подписки и демонстрационные данные;
 приложения стартуют после успешного bootstrap. Секреты монтируются из `.local`.
 Тома БД независимы. Команда `down` сохраняет тома; `down -v` удаляет данные и
-для обычной остановки не нужна. Docker в исходном Windows-окружении отсутствовал,
-поэтому фактический протокол относится к нативному стенду.
+для обычной остановки не нужна.
+
+### Интеграционный тест Docker Compose
+
+Используйте отдельную копию проекта с собственной папкой `.local` и свободными портами 8200, 8201, 8202. Проверка создает учебные записи, останавливает сервисы именно указанного Compose-проекта и восстанавливает их после испытаний. Требуются Docker Compose v2, Python 3.11 и Chromium.
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m playwright install chromium
+python scripts/local.py compose-env
+docker compose -p ctm-test --env-file .local/compose.env -f deploy/compose.yaml up --build -d
+python scripts/check_compose.py --project ctm-test
+docker compose -p ctm-test --env-file .local/compose.env -f deploy/compose.yaml down
+```
+
+Установленный Chrome можно указать через `--browser-executable`. Тест проверяет роли, SQL и HTTP, доставку команд, работу при отключении региона и центра, повторную инициализацию и восстановление трех баз из архивов. В браузере менеджер создает проект, сотрудник другого региона принимает приглашение, менеджер завершает назначение и публикует отзыв. Администратор меняет каталог, аналитик проверяет итоговые данные.
+
+Результаты каждого прогона сохраняются в `.local/test-results/compose`. В папке прогона находятся `result.json`, протокол pytest и скриншоты. При ошибке команда возвращает ненулевой код.
 
 ## Проверки и восстановление
 

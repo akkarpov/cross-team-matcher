@@ -20,6 +20,15 @@ x-app: &app
     bootstrap:
       condition: service_completed_successfully
 services:
+  integration:
+    profiles: [test]
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: integration
+    volumes:
+      - ../.local/compose-config.json:/app/.local/config.json:ro
+      - ../.local/demo-credentials.json:/app/.local/demo-credentials.json:ro
   central:
     <<: *db
     volumes: ["central-data:/var/lib/postgresql/data"]
