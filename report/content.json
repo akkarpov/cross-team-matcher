@@ -5,7 +5,7 @@
   "team": [
     {
       "id": "karpov", "initials": "АК", "name": "Арсений Карпов", "role": "Инфраструктура и эксплуатация", "short": "Инфраструктура", "color": "blue",
-      "description": "Три самостоятельных узла PostgreSQL, маршрутизация к владельцам данных и доставка копий между регионами.",
+      "description": "Три самостоятельных узла PostgreSQL, маршрутизация к владельцам данных и доставка отчётных данных в центр.",
       "areas": ["Стенд C / R1 / R2 и один DSN на экземпляр", "postgres_fdw, публикации и подписки", "Резервное копирование, восстановление и CI"],
       "files": ["replication/bootstrap.py", "deploy/compose.yaml", "scripts/local.py", "scripts/backup.py", "tests/stand/test_distributed.py"],
       "checks": "T09–T16 · маршрутизация, репликация, отказы и восстановление"

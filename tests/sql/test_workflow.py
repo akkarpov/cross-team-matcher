@@ -76,7 +76,8 @@ class Stand:
                     # owner's permanent receipt, including payload verification.
                     try:
                         with self.connect(region, "matcher_worker") as conn:
-                            conn.execute("INSERT INTO global.processed_commands(owner_region,command_id,source_region,actor_id,kind,payload_hash,payload) VALUES(%s,%s,%s,%s,%s,private.command_hash(%s),%s)", (target, command, region, actor, kind, Jsonb(payload), Jsonb(payload)))
+                            destination = "global.processed_commands" if target == region else "global.command_ingress"
+                            conn.execute(f"INSERT INTO {destination}(owner_region,command_id,source_region,actor_id,kind,payload_hash,payload) VALUES(%s,%s,%s,%s,%s,private.command_hash(%s),%s)", (target, command, region, actor, kind, Jsonb(payload), Jsonb(payload)))
                     except psycopg.errors.UniqueViolation:
                         with self.connect(region, "matcher_worker") as conn:
                             receipt = conn.execute("SELECT source_region,kind,payload_hash=private.command_hash(%s),result FROM global.processed_commands WHERE owner_region=%s AND command_id=%s", (Jsonb(payload), target, command)).fetchone()
@@ -90,6 +91,9 @@ class Stand:
 
     def employee(self, region=2, hours=40):
         employee = self.mutate(region, self.actors[region, "EDITOR"], "employee.create", {"nickname": f"test.{self.tag}.{uuid4().hex[:6]}", "experience_months": 60})["employee_id"]
+        from scripts.seed import identity
+        skill = str(identity("competency:1"))
+        self.mutate(region, self.actors[region, "EDITOR"], "employee.skills", {"employee_id": employee, "competency_ids": [skill]})
         actor = uuid4()
         with self.connect(region, "postgres") as conn:
             conn.execute("INSERT INTO private.accounts(account_id,employee_id,login,password_hash) VALUES(%s,%s,%s,'test-not-a-login-hash')", (actor, employee, f"test.{actor}"))
@@ -98,11 +102,12 @@ class Stand:
         wait_for(lambda: self.query(3 - region, "SELECT employee_id FROM search.employee_profiles WHERE owner_region=%s AND employee_id=%s", (region, employee)))
         return employee, actor
 
-    def offer(self, employee, employee_region=2, project_region=1, hours=20, date_from="2026-10-12", date_to="2026-10-16"):
+    def offer(self, employee, employee_region=2, project_region=1, hours=20, date_from="2026-10-12", date_to="2026-10-16", invitation_id=None):
+        from scripts.seed import identity
         actor = self.actors[project_region, "MANAGER"]
         project = self.mutate(project_region, actor, "project.create", {"name": f"Test {self.tag}", "date_from": date_from, "date_to": date_to})["project_id"]
-        position = self.mutate(project_region, actor, "position.create", {"project_id": project, "title": "Engineer", "hours_per_week": hours, "competency_ids": []})["position_id"]
-        invitation = self.mutate(project_region, actor, "invitation.create", {"position_id": position, "employee_region": employee_region, "employee_id": employee})["invitation_id"]
+        position = self.mutate(project_region, actor, "position.create", {"project_id": project, "title": "Engineer", "hours_per_week": hours, "competency_ids": [str(identity("competency:1"))]})["position_id"]
+        invitation = self.mutate(project_region, actor, "invitation.create", {"position_id": position, "employee_region": employee_region, "employee_id": employee, "invitation_id": invitation_id})["invitation_id"]
         return project, position, invitation
 
     def respond(self, employee_region, actor, invitation, decision="ACCEPTED", command_id=None, **kwargs):
@@ -257,11 +262,11 @@ def test_cancel_before_offer_is_terminal(stand):
 def test_replica_write_and_foreign_consent_are_denied(stand):
     with stand.connect(1, "matcher_app") as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            conn.execute("UPDATE r2_data.employees SET nickname='forbidden'")
+            conn.execute("UPDATE global.employees SET nickname='forbidden' WHERE owner_region=2")
     payload = {"invitation_id": str(uuid4()), "decision": "ACCEPTED"}
     with stand.connect(1, "matcher_worker") as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            conn.execute("INSERT INTO global.processed_commands(owner_region,command_id,source_region,kind,payload_hash,payload) VALUES(2,%s,1,'LOCAL.invitation.respond',private.command_hash(%s),%s)", (uuid4(), Jsonb(payload), Jsonb(payload)))
+            conn.execute("INSERT INTO global.command_ingress(owner_region,command_id,source_region,kind,payload_hash,payload) VALUES(2,%s,1,'LOCAL.invitation.respond',private.command_hash(%s),%s)", (uuid4(), Jsonb(payload), Jsonb(payload)))
 
 
 def test_search_all_required_skills_and_region_priority(stand):
@@ -314,3 +319,29 @@ def test_late_completion_after_cancellation_has_a_terminal_receipt(stand):
     completion = stand.query(2, "SELECT result FROM global.processed_commands WHERE owner_region=2 AND kind='COMPLETE' AND payload->>'invitation_id'=%s", (invitation,))[0][0]
     assert completion["ok"] is False and completion["decision"] == "CANCELLED"
     assert stand.query(1, "SELECT count(*) FROM private.outbox WHERE state='PENDING' AND payload->>'invitation_id'=%s", (invitation,))[0][0] == 0
+
+def test_same_invitation_id_from_two_project_regions(stand):
+    employee, actor = stand.employee()
+    invitation = str(uuid4())
+    for source in (1, 2):
+        stand.offer(employee, project_region=source, hours=5, invitation_id=invitation)
+    stand.deliver()
+    offers = stand.query(2, "SELECT project_region,terms_version,terms_hash FROM global.invitation_responses WHERE owner_region=2 AND invitation_id=%s ORDER BY project_region", (invitation,))
+    assert [row[0] for row in offers] == [1, 2]
+    for source, version, digest in offers:
+        stand.mutate(2, actor, "invitation.respond", {"invitation_id": invitation, "project_region": source,
+                     "decision": "ACCEPTED", "terms_version": version, "terms_hash": digest})
+    stand.deliver()
+    assignments = stand.query(2, "SELECT project_region,status FROM global.assignments WHERE owner_region=2 AND invitation_id=%s ORDER BY project_region", (invitation,))
+    assert assignments == [(1, "ACTIVE"), (2, "ACTIVE")]
+
+
+def test_structured_private_name_and_empty_card(stand):
+    employee, _ = stand.employee()
+    assert not stand.query(2, "SELECT 1 FROM private.employee_private WHERE employee_id=%s", (employee,))
+    command = str(uuid4())
+    stand.mutate(2, stand.actors[2, "EDITOR"], "employee.update", {
+        "command_id": command, "employee_id": employee, "first_name": "Анна", "last_name": "Тестова"})
+    assert stand.query(2, "SELECT full_name FROM private.employee_private WHERE employee_id=%s", (employee,)) == [("Тестова Анна",)]
+    payload, = stand.query(2, "SELECT payload FROM global.processed_commands WHERE owner_region=2 AND source_region=2 AND command_id=%s", (command,))[0]
+    assert set(payload) == {"employee_id"}

@@ -34,13 +34,24 @@ def wait_consistent(config: dict, timeout: float = 30) -> None:
     """Compare published row sets while writers are stopped, not just lag clocks."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        states = [snapshot(config, region) for region in range(3)]
         matches = True
         for source in range(3):
-            prefix = "cat." if source == 0 else f"r{source}_data."
-            for key, value in states[source].items():
-                if key.startswith(prefix) and not key.endswith("processed_commands"):
-                    matches = matches and all(state.get(key) == value for state in states)
+            targets = (1, 2) if source == 0 else (0,)
+            publication = "cat_catalog" if source == 0 else f"r{source}_analytics"
+            with psycopg.connect(dsn(config, source)) as owner:
+                tables = owner.execute("""
+                    SELECT schemaname,tablename,attnames FROM pg_publication_tables WHERE pubname=%s
+                """, (publication,)).fetchall()
+                if len(tables) != (2 if source == 0 else 3):
+                    raise RuntimeError(f"Incomplete publication {publication}")
+                for schema, table, columns in tables:
+                    query = sql.SQL("SELECT {} FROM {}.{} ORDER BY 1,2").format(
+                        sql.SQL(",").join(map(sql.Identifier, columns)), sql.Identifier(schema), sql.Identifier(table))
+                    rows = owner.execute(query).fetchall()
+                    for target in targets:
+                        with psycopg.connect(dsn(config, target)) as subscriber:
+                            if subscriber.execute(query).fetchall() != rows:
+                                matches = False
         if matches:
             return
         time.sleep(0.5)
@@ -49,6 +60,22 @@ def wait_consistent(config: dict, timeout: float = 30) -> None:
 
 def backup(config: dict) -> Path:
     applications_stop()
+    from app.db import Database
+    from app.worker import OutboxWorker
+    workers = [OutboxWorker(Database(dsn(config, region, "matcher_worker")), region) for region in (1, 2)]
+    deadline = time.monotonic() + 90
+    while True:
+        for worker in workers:
+            worker.run_once()
+        pending = 0
+        for worker in workers:
+            with worker.database.connect() as conn:
+                pending += conn.execute("SELECT count(*) AS n FROM private.outbox WHERE state='PENDING'").fetchone()["n"]
+        if not pending:
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Outstanding commands remain. Restore connectivity before retrying backup.")
+        time.sleep(0.05)
     wait_consistent(config)
     directory = RUNTIME / "backups" / dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     directory.mkdir(parents=True)

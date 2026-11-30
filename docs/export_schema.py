@@ -13,7 +13,7 @@ def export() -> Path:
     with psycopg.connect(dsn(config, 1), row_factory=dict_row) as conn:
         tables = conn.execute("""SELECT n.nspname AS schema,c.relname AS name,c.oid,obj_description(c.oid) AS description
             FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-            WHERE c.relkind IN ('r','p') AND n.nspname IN ('global','cat','private')
+            WHERE c.relkind IN ('r','p') AND (n.nspname IN ('global','cat','private') OR (n.nspname='r1_data' AND c.relname='project_reports'))
             ORDER BY n.nspname,c.relname""").fetchall()
         output = []
         for table in tables:

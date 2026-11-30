@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -44,7 +45,7 @@ def run(command: list[str], *, env: dict | None = None, check: bool = True) -> s
 
 def pg_bin(config: dict, program: str) -> str:
     folder = config.get("pg_bin")
-    return str(Path(folder) / (program + ".exe")) if folder else program
+    return str(Path(folder) / (program + (".exe" if os.name == "nt" else ""))) if folder else program
 
 
 def initialize(args: argparse.Namespace) -> None:
@@ -54,7 +55,7 @@ def initialize(args: argparse.Namespace) -> None:
         configuration = load_config(config_path)
         if not configuration.get("pg_bin"):
             binary_dir = Path(args.pg_bin)
-            if not (binary_dir / "initdb.exe").exists():
+            if not (binary_dir / ("initdb.exe" if os.name == "nt" else "initdb")).exists():
                 raise SystemExit(f"PostgreSQL 17 initdb not found in {binary_dir}")
             configuration["pg_bin"] = str(binary_dir)
             config_path.write_text(json.dumps(configuration, indent=2), encoding="utf-8")
@@ -62,7 +63,7 @@ def initialize(args: argparse.Namespace) -> None:
         print("Existing configuration retained; use db-start and setup to resume.")
         return
     binary_dir = Path(args.pg_bin)
-    if not (binary_dir / "initdb.exe").exists():
+    if not (binary_dir / ("initdb.exe" if os.name == "nt" else "initdb")).exists():
         raise SystemExit(f"PostgreSQL 17 initdb not found in {binary_dir}")
     config = new_configuration(str(binary_dir))
     for node in config["nodes"]:
@@ -148,7 +149,7 @@ def applications_start(config: dict) -> None:
     try:
         for node in config["nodes"]:
             region = node["region"]
-            for worker in (False, True):
+            for worker in ((False, True) if region else (False,)):
                 label = "worker" if worker else "app"
                 command = ([sys.executable, "-m", "app.worker"] if worker else
                            [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
@@ -161,7 +162,7 @@ def applications_start(config: dict) -> None:
                                   "created_at": time.time()})
         processes_path.write_text(json.dumps(processes, indent=2), encoding="utf-8")
         time.sleep(2)
-        print("Apps: http://127.0.0.1:8100, http://127.0.0.1:8101, http://127.0.0.1:8102")
+        print("Apps:", ", ".join(f"http://127.0.0.1:{node['app_port']}" for node in config["nodes"]))
         print("Logs: .local/app-*.log and .local/worker-*.log")
     except Exception:
         processes_path.write_text(json.dumps(processes, indent=2), encoding="utf-8")
@@ -195,7 +196,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["init", "db-start", "db-stop", "setup", "seed", "start", "stop", "status", "backup", "restore", "compose-env"])
     parser.add_argument("--config")
-    parser.add_argument("--pg-bin", default=r"C:\Program Files\PostgreSQL\17\bin")
+    initdb = shutil.which("initdb")
+    parser.add_argument("--pg-bin", default=str(Path(initdb).parent) if initdb else r"C:\Program Files\PostgreSQL\17\bin")
     parser.add_argument("--region", type=int, choices=[0, 1, 2])
     parser.add_argument("--backup")
     args = parser.parse_args()

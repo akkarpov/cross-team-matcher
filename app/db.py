@@ -7,9 +7,24 @@ knows only logical relations, not regional hosts or physical table schemas.
 from contextlib import contextmanager
 from typing import Iterator
 import psycopg
+from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from app.errors import DomainError, MESSAGES
+
+
+PROCEDURES = {
+    action: procedure for procedure, actions in {
+        "p_send_invitation": ("invitation.create", "terms.replace"),
+        "p_respond_invitation": ("invitation.respond",),
+        "p_request_participation_change": ("invitation.cancel", "assignment.cancel", "assignment.complete"),
+        "p_change_calendar": ("calendar.capacity", "calendar.unavailability", "calendar.remove"),
+        "p_save_employee": ("employee.create", "employee.update", "employee.skills"),
+        "p_save_project": ("project.create", "project.update", "project.transition", "position.create", "position.update"),
+        "p_save_review": ("review.create", "review.update"),
+        "p_save_competency": ("competency.create", "competency.update"),
+    }.items() for action in actions
+}
 
 
 class Database:
@@ -66,7 +81,11 @@ class ActorDatabase(Database):
         for attempt in range(3):
             try:
                 with self.connect() as connection:
-                    result = connection.execute("SELECT global.mutate(%s, %s::jsonb) AS result", (action, Jsonb(payload))).fetchone()["result"]
+                    procedure = PROCEDURES.get(action)
+                    if procedure is None:
+                        raise DomainError("payload_invalid", 422)
+                    call = sql.SQL("CALL global.{}(%s, %s, NULL)").format(sql.Identifier(procedure))
+                    result = connection.execute(call, (action, Jsonb(payload))).fetchone()["result"]
                 # A recorded refusal is a committed workflow result, not a
                 # reason to roll back its receipt or historical event.
                 if isinstance(result, dict) and result.get("error"):

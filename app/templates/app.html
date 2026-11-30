@@ -17,7 +17,7 @@
     <div class="nav-label">ПРОСТРАНСТВО</div>
     <nav class="main-nav">
     {% for route, label, icon in [('/', 'Обзор', 'grid'), ('/employees', 'Сотрудники', 'users'), ('/projects', 'Проекты', 'project'), ('/search', 'Поиск специалистов', 'search')] %}
-      {% if route == '/' or (route == '/employees' and ('EMPLOYEE' in user.roles or 'EDITOR' in user.roles or 'MANAGER' in user.roles or 'ANALYST' in user.roles)) or (route == '/projects' and ('MANAGER' in user.roles or 'ANALYST' in user.roles)) or (route == '/search' and 'MANAGER' in user.roles) %}
+      {% if route == '/' or (route == '/employees' and ('EMPLOYEE' in user.roles or 'EDITOR' in user.roles or 'MANAGER' in user.roles)) or (route == '/projects' and ('MANAGER' in user.roles)) or (route == '/search' and 'MANAGER' in user.roles) %}
       <a href="{{ route }}" data-route="{{ route }}"><svg class="icon"><use href="#i-{{ icon }}"/></svg><span>{{ label }}</span></a>
       {% endif %}
     {% endfor %}
@@ -25,7 +25,7 @@
     <div class="nav-label">СОВМЕСТНАЯ РАБОТА</div>
     <nav class="main-nav">
     {% for route, label, icon in [('/invitations', 'Приглашения', 'inbox'), ('/assignments', 'Назначения', 'calendar'), ('/reviews', 'Отзывы', 'star'), ('/events', 'История событий', 'history')] %}
-      {% if (route == '/invitations' and 'EMPLOYEE' in user.roles) or (route in ['/assignments', '/reviews'] and ('EMPLOYEE' in user.roles or 'MANAGER' in user.roles or 'ANALYST' in user.roles)) or (route == '/events' and ('EDITOR' in user.roles or 'MANAGER' in user.roles or 'ANALYST' in user.roles)) %}
+      {% if (route == '/invitations' and 'EMPLOYEE' in user.roles) or (route in ['/assignments', '/reviews'] and ('EMPLOYEE' in user.roles or 'MANAGER' in user.roles)) or (route == '/events' and ('EDITOR' in user.roles or 'MANAGER' in user.roles)) %}
       <a href="{{ route }}" data-route="{{ route }}"><svg class="icon"><use href="#i-{{ icon }}"/></svg><span>{{ label }}</span></a>
       {% endif %}
     {% endfor %}

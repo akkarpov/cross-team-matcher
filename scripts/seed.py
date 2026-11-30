@@ -95,7 +95,7 @@ def seed(config: dict) -> None:
                         position = identity(f"position:{region}:{index}:{position_index}")
                         conn.execute(sql.SQL("INSERT INTO {}.project_positions(owner_region,position_id,project_id,title,min_experience,hours_per_week,search_mode) VALUES (%s,%s,%s,%s,12,%s,'OWN_FIRST') ON CONFLICT DO NOTHING").format(schema),
                                      (region, position, project, title, 10 + index * 2))
-                        skill = [0, 10, 3][position_index]
+                        skill = [1, 10, 3][position_index]
                         conn.execute(sql.SQL("INSERT INTO {}.position_competencies(owner_region,position_id,competency_id) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING").format(schema),
                                      (region, position, identity(f"competency:{skill}")))
     credentials_path.write_text(json.dumps(credentials, indent=2, ensure_ascii=False), encoding="utf-8")

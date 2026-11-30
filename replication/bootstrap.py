@@ -86,6 +86,12 @@ def configure_fdw(config: dict, region: int) -> None:
                     conn.execute(sql.SQL("CREATE FOREIGN TABLE route.{} PARTITION OF global.{} FOR VALUES IN ({}) SERVER {} OPTIONS (schema_name {}, table_name {})")
                                  .format(sql.Identifier(foreign_name), sql.Identifier(table), sql.Literal(target),
                                          sql.Identifier(server), sql.Literal(f"r{target}_data"), sql.Literal(table)))
+            if region in (1, 2):
+                ingress = sql.Identifier(f"command_ingress_r{target}")
+                conn.execute(sql.SQL("""
+                    CREATE FOREIGN TABLE IF NOT EXISTS route.{} PARTITION OF global.command_ingress
+                    FOR VALUES IN ({}) SERVER {} OPTIONS (schema_name {}, table_name 'processed_commands')
+                """).format(ingress, sql.Literal(target), sql.Identifier(server), sql.Literal(f"r{target}_data")))
         for schema in ("global", "route", "r1_data", "r2_data", "cat"):
             conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO matcher_owner,matcher_repl").format(sql.Identifier(schema)))
             conn.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO matcher_repl").format(sql.Identifier(schema)))
@@ -97,7 +103,8 @@ def configure_fdw(config: dict, region: int) -> None:
             for remote in ("transport_c", "transport_r1", "transport_r2"):
                 conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(own, sql.Identifier(remote)))
                 conn.execute(sql.SQL("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}").format(own, sql.Identifier(remote)))
-                conn.execute(sql.SQL("GRANT INSERT ON {}.processed_commands TO {}").format(own, sql.Identifier(remote)))
+                conn.execute(sql.SQL("REVOKE INSERT ON {}.processed_commands FROM {}").format(own, sql.Identifier(remote)))
+                conn.execute(sql.SQL("GRANT INSERT(owner_region,source_region,command_id,actor_id,kind,payload_hash,payload) ON {}.processed_commands TO {}").format(own, sql.Identifier(remote)))
         # Replicas have no DML grant to application, transport or maintenance role.
         if region == 0:
             conn.execute("GRANT INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA cat TO matcher_owner")
@@ -106,10 +113,10 @@ def configure_fdw(config: dict, region: int) -> None:
 def subscriptions(config: dict) -> None:
     for target in range(3):
         with psycopg.connect(dsn(config, target), autocommit=True) as conn:
-            sources = (1, 2) if target == 0 else (0, 3 - target)
+            sources = (1, 2) if target == 0 else (0,)
             for source in sources:
                 name = f"from_{'c' if source == 0 else 'r' + str(source)}"
-                publication = "cat_catalog" if source == 0 else f"r{source}_working"
+                publication = "cat_catalog" if source == 0 else f"r{source}_analytics"
                 if conn.execute("SELECT 1 FROM pg_subscription WHERE subname=%s", (name,)).fetchone():
                     continue
                 slot = f"matcher_{source}_to_{target}"
@@ -126,17 +133,36 @@ def wait_ready(config: dict, timeout: float = 90) -> None:
             with psycopg.connect(dsn(config, region)) as conn:
                 pending = conn.execute("SELECT count(*) FROM pg_subscription_rel WHERE srsubstate <> 'r'").fetchone()[0]
                 count = conn.execute("SELECT count(*) FROM pg_subscription").fetchone()[0]
-                ready = ready and pending == 0 and count == 2
+                ready = ready and pending == 0 and count == (2 if region == 0 else 1)
         if ready:
-            print("All six subscriptions and their initial table copies are ready.")
+            print("All four subscriptions and their initial table copies are ready.")
             return
         time.sleep(0.5)
     raise TimeoutError("Initial replication did not reach ready state within timeout; inspect .local/postgres-*.log")
 
 
+def retire_working_subscriptions(config: dict) -> None:
+    """Stop the old full-copy streams before replacing subscriber tables.
+
+    Keep both catalog subscriptions and owner data. Each old subscription
+    owns its publisher slot, which PostgreSQL removes with the subscription.
+    """
+    for target in range(3):
+        with psycopg.connect(dsn(config, target), autocommit=True) as conn:
+            old = conn.execute("""
+                SELECT subname FROM pg_subscription
+                WHERE subdbid=(SELECT oid FROM pg_database WHERE datname=current_database())
+                  AND subpublications && ARRAY['r1_working','r2_working']::text[]
+            """).fetchall()
+            for (name,) in old:
+                conn.execute(sql.SQL("DROP SUBSCRIPTION {}").format(sql.Identifier(name)))
+
+
 def setup(config: dict) -> None:
     for region in range(3):
         install_roles(config, region)
+    retire_working_subscriptions(config)
+    for region in range(3):
         apply_migrations(config, region)
     for region in range(3):
         configure_fdw(config, region)

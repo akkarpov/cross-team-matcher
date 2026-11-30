@@ -1,7 +1,7 @@
 """Role-scoped reads of logical, search and analytics relations.
 
 Authoritative cards read owner-qualified ``global`` rows; discovery reads
-local asynchronous copies. Both use the same local connection factory.
+the owner partitions via PostgreSQL FDW. Both use the same local connection factory.
 """
 
 from datetime import date, datetime, timezone
@@ -80,7 +80,9 @@ class Repository:
         """List permitted working profiles, enriching them with verified skills."""
         clauses, values = ["e.nickname ILIKE %s"], [f"%{query[:100]}%"]
         roles = set(self.user["roles"])
-        if not roles.intersection({"MANAGER", "ANALYST"}):
+        if "ANALYST" in roles:
+            return {"items": self.many("SELECT * FROM analytics.employees WHERE nickname ILIKE %s ORDER BY nickname", tuple(values))}
+        if "MANAGER" not in roles:
             clauses.append("e.owner_region = %s")
             values.append(self.region)
             if "EDITOR" not in roles:
@@ -99,7 +101,7 @@ class Repository:
         """Load profile, calendar, commitments and contextual reviews."""
         roles = set(self.user["roles"])
         is_self = owner == self.region and str(identifier) == str(self.user.get("employee_id"))
-        if not ("MANAGER" in roles or "ANALYST" in roles or ("EDITOR" in roles and owner == self.region) or is_self):
+        if not ("MANAGER" in roles or ("EDITOR" in roles and owner == self.region) or is_self):
             raise DomainError("forbidden", 403)
         source = "global" if owner == self.region else "search"
         profile_table = "employees" if source == "global" else "employee_profiles"
@@ -111,7 +113,7 @@ class Repository:
             LEFT JOIN search.projects p ON p.owner_region=r.owner_region AND p.project_id=r.project_id
             WHERE r.employee_region=%s AND r.employee_id=%s ORDER BY r.created_at DESC""", (owner, identifier))
         if owner == self.region and (is_self or "EDITOR" in roles):
-            private = self.many("SELECT full_name,contact_email,contact_phone FROM private.employee_private WHERE owner_region=%s AND employee_id=%s", (owner, identifier))
+            private = self.many("SELECT full_name,last_name,first_name,patronymic,contact_email,contact_phone FROM private.employee_private WHERE owner_region=%s AND employee_id=%s", (owner, identifier))
             result["employee"].update(private[0] if private else {})
             result["private"] = private[0] if private else {}
         result["freshness"] = self.freshness()
@@ -121,7 +123,7 @@ class Repository:
         """Managers read their authoritative regional projects."""
         require_role(self.user, "MANAGER", "ANALYST")
         if self.region == 0:
-            return {"items": self.many("SELECT * FROM search.projects ORDER BY updated_at DESC")}
+            return {"items": self.many("SELECT *,project_name AS name,project_status AS status,planned_start AS date_from,planned_end AS date_to FROM analytics.project_reports ORDER BY updated_at DESC")}
         return {"items": self.many("""SELECT p.*,
             (SELECT count(*) FROM global.project_positions pp WHERE pp.owner_region=p.owner_region AND pp.project_id=p.project_id) AS position_count,
             (SELECT count(*) FROM global.invitations i JOIN global.project_positions pp ON pp.owner_region=i.owner_region AND pp.position_id=i.position_id
@@ -130,10 +132,10 @@ class Repository:
 
     def project(self, owner: int, identifier: UUID) -> dict:
         """Return a project and its positions with immutable offer history."""
-        require_role(self.user, "MANAGER", "ANALYST")
+        require_role(self.user, "MANAGER")
         source = "global" if owner == self.region else "search"
         project = self.one(f"SELECT * FROM {source}.projects WHERE owner_region=%s AND project_id=%s", (owner, identifier))
-        if "ANALYST" not in self.user["roles"] and str(project["manager_id"]) != str(self.user["account_id"]):
+        if str(project["manager_id"]) != str(self.user["account_id"]):
             raise DomainError("forbidden", 403)
         positions = self.many(f"""SELECT pp.*,COALESCE((SELECT jsonb_agg(jsonb_build_object('competency_id',c.competency_id,'name',c.name))
             FROM {source}.position_competencies pc JOIN cat.competencies c USING(competency_id)
@@ -150,32 +152,33 @@ class Repository:
     def invitations(self) -> dict:
         """Read incoming offers exclusively for the current employee."""
         require_role(self.user, "EMPLOYEE")
-        return {"items": self.many("""SELECT ir.*,ir.decision AS status,p.name AS project_name,
-            pp.title AS position_title FROM global.invitation_responses ir
-            LEFT JOIN search.projects p ON p.owner_region=ir.project_region AND p.project_id=ir.project_id
-            LEFT JOIN search.project_positions pp ON pp.owner_region=ir.project_region AND pp.position_id=ir.position_id
+        return {"items": self.many("""SELECT ir.*,ir.decision AS status,ir.terms_snapshot->>'project_name' AS project_name,
+            ir.terms_snapshot->>'position_title' AS position_title FROM global.invitation_responses ir
             WHERE ir.owner_region=%s AND ir.employee_id=%s ORDER BY ir.updated_at DESC""", (self.region, self.user["employee_id"]))}
 
     def assignments(self) -> dict:
         """Read own assignments, or assignments to the manager's projects."""
         require_role(self.user, "EMPLOYEE", "MANAGER", "ANALYST")
-        if "MANAGER" in self.user["roles"] or "ANALYST" in self.user["roles"]:
-            condition = "true" if "ANALYST" in self.user["roles"] else "p.owner_region=%s AND p.manager_id=%s"
-            values = () if condition == "true" else (self.region, self.user["account_id"])
-            table = "search.assignments"
-        else:
-            condition, values, table = "a.owner_region=%s AND a.employee_id=%s", (self.region, self.user["employee_id"]), "global.assignments"
-        return {"items": self.many(f"""SELECT a.*,p.name AS project_name,pp.title AS position_title,e.nickname
-            FROM {table} a LEFT JOIN search.projects p ON p.owner_region=a.project_region AND p.project_id=a.project_id
+        if "ANALYST" in self.user["roles"]:
+            return {"items": self.many("SELECT * FROM analytics.project_participants ORDER BY date_from DESC")}
+        if "MANAGER" not in self.user["roles"]:
+            return {"items": self.many("""SELECT a.*,ir.terms_snapshot->>'project_name' AS project_name,
+                ir.terms_snapshot->>'position_title' AS position_title,e.nickname FROM global.assignments a
+                JOIN global.invitation_responses ir USING(owner_region,project_region,invitation_id)
+                JOIN global.employees e ON e.owner_region=a.owner_region AND e.employee_id=a.employee_id
+                WHERE a.owner_region=%s AND a.employee_id=%s ORDER BY a.date_from DESC""",
+                (self.region, self.user["employee_id"]))}
+        return {"items": self.many("""SELECT a.*,p.name AS project_name,pp.title AS position_title,e.nickname
+            FROM search.assignments a JOIN search.projects p ON p.owner_region=a.project_region AND p.project_id=a.project_id
             LEFT JOIN search.project_positions pp ON pp.owner_region=a.project_region AND pp.position_id=a.position_id
             LEFT JOIN search.employee_profiles e ON e.owner_region=a.owner_region AND e.employee_id=a.employee_id
-            WHERE {condition} ORDER BY a.date_from DESC""", values)}
+            WHERE p.owner_region=%s AND p.manager_id=%s ORDER BY a.date_from DESC""", (self.region, self.user["account_id"]))}
 
     def reviews(self) -> dict:
         """Return reviews with project context, respecting employee visibility."""
-        require_role(self.user, "EMPLOYEE", "MANAGER", "ANALYST")
-        condition, params = "true", ()
-        if not set(self.user["roles"]).intersection({"MANAGER", "ANALYST"}):
+        require_role(self.user, "EMPLOYEE", "MANAGER")
+        condition, params = "p.owner_region=%s AND p.manager_id=%s", (self.region, self.user["account_id"])
+        if "MANAGER" not in self.user["roles"]:
             condition, params = "r.employee_region=%s AND r.employee_id=%s", (self.region, self.user["employee_id"])
         return {"items": self.many(f"""SELECT r.*,p.name AS project_name,e.nickname FROM search.reviews r
             LEFT JOIN search.projects p ON p.owner_region=r.owner_region AND p.project_id=r.project_id
@@ -184,7 +187,7 @@ class Repository:
 
     def events(self) -> dict:
         """Expose a bounded business audit trail, never credential records."""
-        require_role(self.user, "MANAGER", "EDITOR", "ANALYST")
+        require_role(self.user, "MANAGER", "EDITOR")
         condition, values = ("true", ()) if "ANALYST" in self.user["roles"] else ("owner_region=%s AND actor_id=%s", (self.region, self.user["account_id"]))
         return {"items": self.many(f"SELECT * FROM search.workflow_events WHERE {condition} ORDER BY occurred_at DESC LIMIT 200", values)}
 
@@ -192,26 +195,28 @@ class Repository:
         """Assemble a role-specific summary without contacting remote owners."""
         roles = set(self.user["roles"])
         result = {"node_region": self.region, "freshness": self.freshness(), "generated_at": datetime.now(timezone.utc).isoformat()}
-        if roles.intersection({"MANAGER", "EDITOR", "ANALYST"}):
+        if "ANALYST" in roles:
+            return self.analytics()
+        if roles.intersection({"MANAGER", "EDITOR"}):
             result["stats"] = self.one("""SELECT
-                (SELECT count(*) FROM search.employee_profiles WHERE active) AS employees,
-                (SELECT count(*) FROM search.projects WHERE status NOT IN ('CANCELLED','COMPLETED')) AS projects,
-                (SELECT count(*) FROM search.assignments WHERE status IN ('ACTIVE','CONFLICT')) AS assignments,
+                (SELECT count(*) FROM search.employee_profiles WHERE owner_region=%(region)s AND active) AS employees,
+                (SELECT count(*) FROM search.projects WHERE owner_region=%(region)s AND status NOT IN ('CANCELLED','COMPLETED')) AS projects,
+                (SELECT count(*) FROM search.assignments WHERE owner_region=%(region)s AND status IN ('ACTIVE','CONFLICT')) AS assignments,
                 (SELECT count(*) FROM cat.competencies WHERE active) AS competencies,
-                (SELECT count(*) FROM search.invitations WHERE status IN ('PENDING','SENT','DELIVERED')) AS invitations,
-                (SELECT count(*) FROM search.assignments WHERE status='CONFLICT') AS conflicts""")
+                (SELECT count(*) FROM search.invitations WHERE owner_region=%(region)s AND status IN ('PENDING','SENT','DELIVERED')) AS invitations,
+                (SELECT count(*) FROM search.assignments WHERE owner_region=%(region)s AND status='CONFLICT') AS conflicts""", {"region": self.region})
             result["events"] = self.events()["items"][:8]
             result["projects"] = [p for p in self.projects()["items"] if p["status"] not in ("COMPLETED", "CANCELLED")][:6] if roles.intersection({"MANAGER", "ANALYST"}) else []
         elif "EMPLOYEE" in roles:
             invitations, assignments = self.invitations()["items"], self.assignments()["items"]
             result.update(invitations=invitations, assignments=assignments, events=[], projects=[])
-            result["stats"] = {"invitations": sum(i["decision"] == "PENDING" for i in invitations), "assignments": sum(a["status"] == "ACTIVE" for a in assignments), "reviews": len(self.reviews()["items"])}
+            result["stats"] = {"invitations": sum(i["decision"] == "PENDING" for i in invitations), "assignments": sum(a["status"] == "ACTIVE" for a in assignments), "reviews": self.one("SELECT count(*) AS total FROM search.reviews WHERE owner_region=%s AND employee_region=%s AND employee_id=%s", (self.region, self.region, self.user["employee_id"]))["total"]}
         else:
             result.update(stats={"competencies": len(self.catalog()["items"])}, events=[], projects=[])
         result["counts"] = result["stats"]
         result["regions"] = self.many("""SELECT e.owner_region,count(*) AS employees,
             (SELECT count(*) FROM search.assignments a WHERE a.owner_region=e.owner_region AND a.status IN ('ACTIVE','CONFLICT')) AS assignments
-            FROM search.employee_profiles e WHERE e.active GROUP BY e.owner_region ORDER BY e.owner_region""") if roles.intersection({"MANAGER", "EDITOR", "ANALYST"}) else []
+            FROM search.employee_profiles e WHERE e.owner_region=%s AND e.active GROUP BY e.owner_region ORDER BY e.owner_region""", (self.region,)) if roles.intersection({"MANAGER", "EDITOR", "ANALYST"}) else []
         return result
 
     def analytics(self) -> dict:

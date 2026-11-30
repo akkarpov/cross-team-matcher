@@ -9,7 +9,6 @@ import logging
 import os
 import time
 import psycopg
-from psycopg.types.json import Jsonb
 from app.db import Database
 
 LOG = logging.getLogger("matcher.worker")
@@ -28,11 +27,11 @@ class OutboxWorker:
     def take(self) -> dict | None:
         """Lease one due message with SKIP LOCKED; a crash expires the lease."""
         with self.database.connect() as conn:
-            row = conn.execute("""SELECT *,private.command_hash(payload) AS payload_hash
-                FROM private.outbox WHERE state='PENDING' AND next_attempt_at<=clock_timestamp()
+            row = conn.execute("""SELECT *
+                FROM private.outbox WHERE state='PENDING' AND next_attempt_at<=clock_timestamp() AND (lease_until IS NULL OR lease_until<=clock_timestamp())
                 ORDER BY created_at,message_id LIMIT 1 FOR UPDATE SKIP LOCKED""").fetchone()
             if row:
-                conn.execute("UPDATE private.outbox SET next_attempt_at=clock_timestamp()+interval '30 seconds',attempts=attempts+1 WHERE message_id=%s", (row["message_id"],))
+                conn.execute("UPDATE private.outbox SET lease_until=clock_timestamp()+interval '30 seconds',attempts=attempts+1 WHERE message_id=%s", (row["message_id"],))
             return row
 
     def deliver(self, row: dict) -> dict:
@@ -40,26 +39,10 @@ class OutboxWorker:
 
         :param row: A leased outbox message, including canonical payload hash.
         :return: The owner's committed business result.
-        :raises ValueError: A reused command ID with different contents.
+        :raises psycopg.IntegrityError: A reused command ID with different contents.
         """
-        key = (row["target_region"], row["command_id"])
-        def receipt(conn):
-            return conn.execute("SELECT source_region,kind,payload_hash,result FROM global.processed_commands WHERE owner_region=%s AND command_id=%s", key).fetchone()
-        try:
-            with self.database.connect() as conn:
-                existing = receipt(conn)
-                if existing is None:
-                    conn.execute("""INSERT INTO global.processed_commands
-                        (owner_region,command_id,source_region,actor_id,kind,payload_hash,payload)
-                        VALUES(%s,%s,%s,%s,%s,%s,%s)""", (row["target_region"], row["command_id"], self.region, row["actor_id"], row["kind"], row["payload_hash"], Jsonb(row["payload"])))
-                    existing = receipt(conn)
-        except psycopg.errors.UniqueViolation:
-            # A competing retry committed first. Read in a fresh transaction.
-            with self.database.connect() as conn:
-                existing = receipt(conn)
-        if not existing or existing["source_region"] != self.region or existing["kind"] != row["kind"] or existing["payload_hash"] != row["payload_hash"]:
-            raise ValueError("command_conflict")
-        return existing["result"]
+        with self.database.connect() as conn:
+            return conn.execute("SELECT private.f_deliver_command(%s) AS result", (row["message_id"],)).fetchone()["result"]
 
     def run_once(self) -> bool:
         """Deliver one message; persist retry timing without exposing payloads."""
@@ -68,16 +51,16 @@ class OutboxWorker:
             return False
         try:
             self.deliver(row)
-        except (psycopg.Error, ValueError) as exc:
-            code = "command_conflict" if isinstance(exc, ValueError) else (exc.sqlstate or "owner_unavailable")
+        except psycopg.Error as exc:
+            code = "command_conflict" if exc.diag.message_primary == "command_conflict" else (exc.sqlstate or "owner_unavailable")
             with self.database.connect() as conn:
-                conn.execute("""UPDATE private.outbox SET last_error=%s,
-                    next_attempt_at=clock_timestamp()+(%s * interval '1 second') WHERE message_id=%s""",
+                conn.execute("""UPDATE private.outbox SET lease_until=NULL,last_error=%s,
+                    next_attempt_at=clock_timestamp()+(%s * interval '1 second') WHERE message_id=%s AND state='PENDING'""",
                     (code, min(60, 2 ** min(row["attempts"], 6)), row["message_id"]))
             LOG.warning("Delivery deferred; kind=%s, reason=%s", row["kind"], code)
         else:
             with self.database.connect() as conn:
-                conn.execute("UPDATE private.outbox SET state='DELIVERED',delivered_at=clock_timestamp(),last_error=NULL WHERE message_id=%s", (row["message_id"],))
+                conn.execute("UPDATE private.outbox SET state='DELIVERED',lease_until=NULL,delivered_at=clock_timestamp(),last_error=NULL WHERE message_id=%s", (row["message_id"],))
         return True
 
 

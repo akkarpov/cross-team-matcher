@@ -83,7 +83,7 @@ class Stand:
         self.created_projects.append((project_region, project))
         position = self.mutate(project_region, manager, "position.create", {
             "project_id": project, "title": "Acceptance fixture", "hours_per_week": hours,
-            "min_experience": 0, "competency_ids": [], "search_mode": "OWN_FIRST"})["position_id"]
+            "min_experience": 0, "competency_ids": [str(identity("competency:1"))], "search_mode": "OWN_FIRST"})["position_id"]
         invitation = self.mutate(project_region, manager, "invitation.create", {
             "position_id": position, "employee_region": employee_region,
             "employee_id": str(identity(f"employee:{employee_region}:0"))})["invitation_id"]
@@ -163,10 +163,11 @@ def test_t10_replication_and_protected_copies(stand):
     original = stand.scalar(1, "SELECT nickname FROM global.employees WHERE owner_region=1 AND employee_id=%s", (employee,))
     try:
         stand.mutate(1, "editor.r1", "employee.update", {"employee_id": str(employee), "nickname": changed})
-        delay = stand.eventually(lambda: all(stand.scalar(region, "SELECT nickname FROM search.employee_profiles WHERE owner_region=1 AND employee_id=%s", (employee,)) == changed for region in (0, 2)))
+        delay = stand.eventually(lambda: stand.scalar(0, "SELECT nickname FROM r1_data.employees WHERE employee_id=%s", (employee,)) == changed)
+        assert stand.scalar(2, "SELECT nickname FROM search.employee_profiles WHERE owner_region=1 AND employee_id=%s", (employee,)) == changed
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             with stand.connection(2, "matcher_app") as conn:
-                conn.execute("UPDATE r1_data.employees SET nickname='forbidden' WHERE employee_id=%s", (employee,))
+                conn.execute("UPDATE global.employees SET nickname='forbidden' WHERE owner_region=1 AND employee_id=%s", (employee,))
         invitation = stand.offer()
         stand.drain()
         stand.respond(invitation)
@@ -202,13 +203,17 @@ def test_t11_center_outage_preserves_regional_work(stand):
         database_control(stand.config, "start", [0])
 
 
-def test_t12_owner_outage_retains_copy_and_recovers_queue(stand):
+def test_t12_owner_outage_preserves_queue_and_local_analytics(stand):
+    invitation = stand.offer()
     database_control(stand.config, "stop", [2])
     try:
-        # Create while the owner is already down; background workers cannot
-        # deliver before the fault is injected.
-        invitation = stand.offer()
-        assert stand.scalar(1, "SELECT count(*) FROM search.employee_profiles WHERE owner_region=2", role="matcher_app") >= 150
+        with stand.connection(0, "matcher_app") as conn:
+            conn.execute("SELECT set_config('app.actor_id',%s,true)", (str(identity("account:analyst.c")),))
+            assert conn.execute("SELECT count(*) FROM analytics.employees WHERE owner_region=2").fetchone()[0] >= 150
+        with stand.connection(1, "matcher_app") as conn:
+            conn.execute("SELECT set_config('app.actor_id',%s,true)", (str(identity("account:manager.r1")),))
+            assert conn.execute("SELECT search.find_candidates('2027-01-04','2027-01-08',1,ARRAY[]::uuid[],0,'OWN_ONLY')").fetchone()[0]["total"] > 0
+        assert stand.scalar(1, "SELECT count(*) FROM search.employee_profiles WHERE owner_region=1") >= 150
         worker = stand.workers()[0]
         worker.run_once()
         assert stand.scalar(1, "SELECT count(*) FROM private.outbox WHERE state='PENDING'") >= 1
@@ -227,7 +232,7 @@ def test_t12_owner_outage_retains_copy_and_recovers_queue(stand):
     assert stand.scalar(2, "SELECT decision FROM global.invitation_responses WHERE owner_region=2 AND invitation_id=%s", (invitation,)) == "PENDING"
     stand.mutate(1, "manager.r1", "invitation.cancel", {"invitation_id": invitation})
     stand.drain()
-    stand.record("T12", stale_search_available=True, no_unconfirmed_assignment=True,
+    stand.record("T12", central_projection_available=True, no_unconfirmed_assignment=True,
                  queued_delivery_recovered=True, unavailable_owner_seconds=unavailable_owner_seconds,
                  sqlstate=unavailable.value.sqlstate, connection_timeout_seconds=3,
                  statement_timeout_seconds=8, unavailable_owner_target_seconds=10)
@@ -245,7 +250,7 @@ def test_t13_lost_reply_does_not_repeat_business_effects(stand):
     assert stand.scalar(2, "SELECT count(*) FROM global.workflow_events WHERE owner_region=2") == event_count
     assert stand.scalar(2, "SELECT count(*) FROM global.invitation_responses WHERE owner_region=2 AND invitation_id=%s", (invitation,)) == 1
     with stand.connection(1) as conn:
-        conn.execute("UPDATE private.outbox SET next_attempt_at=clock_timestamp() WHERE message_id=%s", (message["message_id"],))
+        conn.execute("UPDATE private.outbox SET lease_until=NULL,next_attempt_at=clock_timestamp() WHERE message_id=%s", (message["message_id"],))
     stand.drain()
     response = stand.respond(invitation)
     stand.drain()

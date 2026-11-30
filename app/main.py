@@ -20,18 +20,12 @@ import psycopg
 
 from app.auth import csrf_token, valid_csrf, verify_password, hash_password
 from app.config import Settings
-from app.db import Database, ActorDatabase, database_error
+from app.db import Database, ActorDatabase, PROCEDURES, database_error
 from app.errors import DomainError
 from app.repository import Repository, require_role
 
 ROOT = Path(__file__).resolve().parent.parent
 LOG = logging.getLogger("matcher")
-ALLOWED_ACTIONS = {
-    "employee.create", "employee.update", "employee.skills", "calendar.capacity", "calendar.unavailability", "calendar.remove",
-    "project.create", "project.update", "project.transition", "position.create", "position.update", "invitation.create",
-    "invitation.respond", "invitation.cancel", "terms.replace", "assignment.complete", "assignment.cancel",
-    "review.create", "review.update", "competency.create", "competency.update",
-}
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -229,7 +223,7 @@ def create_app(settings: Settings) -> FastAPI:
             payload = json.loads(raw)
         except (ValueError, UnicodeDecodeError):
             raise DomainError("payload_invalid", 422) from None
-        if action not in ALLOWED_ACTIONS or not isinstance(payload, dict) or any(k in payload for k in ("actor_id", "source_region", "target_region", "owner_region", "manager_id", "author_id")):
+        if action not in PROCEDURES or not isinstance(payload, dict) or any(k in payload for k in ("actor_id", "source_region", "target_region", "owner_region", "manager_id", "author_id")):
             raise DomainError("forbidden", 403)
         payload.setdefault("command_id", str(uuid4()))
         try:

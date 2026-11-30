@@ -27,7 +27,7 @@ ROUTES = {
     'editor.r1': ['/', '/employees', '/events'],
     'employee.r2': ['/', '/employees', '/invitations', '/assignments', '/reviews'],
     'admin.c': ['/', '/catalog'],
-    'analyst.c': ['/', '/analytics', '/employees', '/projects', '/events'],
+    'analyst.c': ['/', '/analytics'],
 }
 
 
@@ -177,6 +177,7 @@ def workflow_check(browser, accounts: list[dict], report: dict):
     manager.locator('#field-hours_per_week').fill('0.5')
     manager.locator('#field-min_experience').fill('0')
     manager.locator('#field-search_mode').select_option('ALL')
+    manager.get_by_label('JavaScript', exact=True).check()
     submit_dialog(manager)
     manager.locator('a[href^="/search?position_owner="]').first.click()
     manager.wait_for_selector('#search-results .split-heading')

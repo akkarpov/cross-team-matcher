@@ -34,6 +34,10 @@ cat.competencies
      - timestamp with time zone
      - нет
      - —
+   * - ``version``
+     - bigint
+     - нет
+     - —
 
 Ограничения::
 
@@ -41,6 +45,7 @@ cat.competencies
    CHECK (((length(btrim(name)) >= 1) AND (length(btrim(name)) <= 100)))
    UNIQUE (name)
    PRIMARY KEY (competency_id)
+   CHECK ((version >= 0))
 
 cat.regions
 -----------
@@ -188,6 +193,47 @@ global.capacity_periods
 
    CHECK ((date_from <= date_to))
    CHECK (((hours_per_week > (0)::numeric) AND (hours_per_week <= (40)::numeric) AND (mod(hours_per_week, 0.5) = (0)::numeric)))
+
+global.command_ingress
+----------------------
+
+
+
+.. list-table:: Колонки
+   :header-rows: 1
+
+   * - Имя
+     - Тип
+     - NULL
+     - Описание
+   * - ``owner_region``
+     - smallint
+     - да
+     - —
+   * - ``command_id``
+     - uuid
+     - да
+     - —
+   * - ``source_region``
+     - smallint
+     - да
+     - —
+   * - ``actor_id``
+     - uuid
+     - да
+     - —
+   * - ``kind``
+     - text
+     - да
+     - —
+   * - ``payload_hash``
+     - text
+     - да
+     - —
+   * - ``payload``
+     - jsonb
+     - да
+     - —
 
 global.employee_competencies
 ----------------------------
@@ -597,10 +643,19 @@ global.projects
      - timestamp with time zone
      - нет
      - —
+   * - ``actual_start``
+     - date
+     - да
+     - —
+   * - ``actual_end``
+     - date
+     - да
+     - —
 
 Ограничения::
 
    CHECK ((date_from <= date_to))
+   CHECK (((actual_end IS NULL) OR ((actual_start IS NOT NULL) AND (actual_end >= actual_start))))
    CHECK (((length(btrim(name)) >= 1) AND (length(btrim(name)) <= 150)))
    CHECK ((status = ANY (ARRAY['FORMING'::text, 'READY'::text, 'ACTIVE'::text, 'CANCELLING'::text, 'CANCELLED'::text, 'COMPLETED'::text])))
 
@@ -663,6 +718,10 @@ global.reviews
    * - ``updated_at``
      - timestamp with time zone
      - нет
+     - —
+   * - ``invitation_id``
+     - uuid
+     - да
      - —
 
 Ограничения::
@@ -759,6 +818,22 @@ global.workflow_events
      - jsonb
      - нет
      - —
+   * - ``object_region``
+     - smallint
+     - да
+     - —
+   * - ``actor_region``
+     - smallint
+     - да
+     - —
+   * - ``command_source_region``
+     - smallint
+     - да
+     - —
+   * - ``command_id``
+     - uuid
+     - да
+     - —
 
 private.account_roles
 ---------------------
@@ -831,8 +906,11 @@ private.accounts
 Ограничения::
 
    UNIQUE (login)
+   UNIQUE (owner_region, account_id)
    CHECK ((owner_region = private.node_region()))
    FOREIGN KEY (owner_region, employee_id) REFERENCES r1_data.employees(owner_region, employee_id)
+   UNIQUE (owner_region, employee_id)
+   FOREIGN KEY (owner_region) REFERENCES cat.regions(region_id)
    PRIMARY KEY (account_id)
 
 private.employee_private
@@ -867,9 +945,24 @@ private.employee_private
      - text
      - да
      - —
+   * - ``last_name``
+     - text
+     - да
+     - —
+   * - ``first_name``
+     - text
+     - да
+     - —
+   * - ``patronymic``
+     - text
+     - да
+     - —
 
 Ограничения::
 
+   CHECK (((last_name IS NULL) = (first_name IS NULL)))
+   CHECK (((last_name IS NULL) OR ((btrim(last_name) <> ''::text) AND (btrim(first_name) <> ''::text))))
+   CHECK (((patronymic IS NULL) OR (first_name IS NOT NULL)))
    CHECK ((owner_region = private.node_region()))
    FOREIGN KEY (owner_region, employee_id) REFERENCES r1_data.employees(owner_region, employee_id)
    PRIMARY KEY (owner_region, employee_id)
@@ -934,10 +1027,97 @@ private.outbox
      - text
      - да
      - —
+   * - ``payload_hash``
+     - text
+     - да
+     - —
+   * - ``lease_until``
+     - timestamp with time zone
+     - да
+     - —
 
 Ограничения::
 
+   CHECK ((attempts >= 0))
+   CHECK ((kind = ANY (ARRAY['OFFER'::text, 'RESULT'::text, 'CANCEL'::text, 'COMPLETE'::text])))
    PRIMARY KEY (message_id)
    CHECK ((state = ANY (ARRAY['PENDING'::text, 'DELIVERED'::text])))
    CHECK ((target_region = ANY (ARRAY[1, 2])))
    UNIQUE (target_region, command_id)
+   FOREIGN KEY (target_region) REFERENCES cat.regions(region_id)
+
+r1_data.project_reports
+-----------------------
+
+
+
+.. list-table:: Колонки
+   :header-rows: 1
+
+   * - Имя
+     - Тип
+     - NULL
+     - Описание
+   * - ``owner_region``
+     - smallint
+     - нет
+     - —
+   * - ``project_id``
+     - uuid
+     - нет
+     - —
+   * - ``project_name``
+     - text
+     - нет
+     - —
+   * - ``project_status``
+     - text
+     - нет
+     - —
+   * - ``planned_start``
+     - date
+     - нет
+     - —
+   * - ``planned_end``
+     - date
+     - нет
+     - —
+   * - ``actual_start``
+     - date
+     - да
+     - —
+   * - ``actual_end``
+     - date
+     - да
+     - —
+   * - ``planned_hours``
+     - numeric
+     - нет
+     - —
+   * - ``participants_count``
+     - integer
+     - нет
+     - —
+   * - ``completed_count``
+     - integer
+     - нет
+     - —
+   * - ``version``
+     - bigint
+     - нет
+     - —
+   * - ``updated_at``
+     - timestamp with time zone
+     - нет
+     - —
+
+Ограничения::
+
+   CHECK ((planned_end >= planned_start))
+   CHECK (((actual_end IS NULL) OR ((actual_start IS NOT NULL) AND (actual_end >= actual_start))))
+   CHECK ((completed_count >= 0))
+   CHECK ((owner_region = 1))
+   FOREIGN KEY (owner_region, project_id) REFERENCES r1_data.projects(owner_region, project_id) ON DELETE CASCADE
+   CHECK ((participants_count >= 0))
+   PRIMARY KEY (owner_region, project_id)
+   CHECK ((planned_hours >= (0)::numeric))
